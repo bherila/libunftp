@@ -1,0 +1,52 @@
+name: Downstream FTP server
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ftpserver-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ftpserver:
+    if: github.repository == 'bherila/libunftp'
+    name: ftpserver clients (Linux ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      LIBUNFTP_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Pin the consumer so a change in its tests cannot move the goalposts mid-PR.
+      FTPSERVER_SHA: 84ee225b27e032f215ea1fd0e39d6c0260875fdd
+    steps:
+      - name: Check out the library under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.LIBUNFTP_SHA }}
+          path: libunftp
+          persist-credentials: false
+      - name: Check out the downstream server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bherila/ftpserver
+          ref: ${{ env.FTPSERVER_SHA }}
+          path: ftpserver
+          persist-credentials: false
+      - name: Verify both revisions
+        run: |
+          test "$(git -C libunftp rev-parse HEAD)" = "$LIBUNFTP_SHA"
+          test "$(git -C ftpserver rev-parse HEAD)" = "$FTPSERVER_SHA"
+      - name: Install Rust and FTP clients
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends curl lftp wget tnftp inetutils-ftp ftp-ssl
+      # The downstream harness checks Cargo's artifacts for both local crates
+      # before running any client, since Cargo can silently ignore a patch.
+      - name: Build ftpserver with this libunftp and run the client suite
+        working-directory: ftpserver
+        run: python3 scripts/test-libunftp.py ../libunftp --require-clients -v

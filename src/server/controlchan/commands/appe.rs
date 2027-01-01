@@ -32,6 +32,9 @@ where
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
         let mut session = args.session.lock().await;
+        if let Some(reply) = super::rest::reject_restart(&mut session).await {
+            return Ok(reply);
+        }
 
         let (cmd, path): (DataChanCmd, String) = match args.parsed_command.clone() {
             Command::Appe { path } => {
@@ -42,13 +45,13 @@ where
         };
 
         let logger = args.logger;
-        let start_pos = std::mem::take(&mut session.start_pos);
         match session.data_cmd_tx.take() {
             Some(tx) => {
                 let request = DataChanRequest {
                     command: cmd,
                     data_tls: session.data_tls,
-                    start_pos,
+                    cwd: session.cwd.clone(),
+                    start_pos: 0,
                 };
                 tokio::spawn(async move {
                     if let Err(err) = tx.send(request).await {

@@ -131,3 +131,53 @@ async fn transfer_without_data_connection_discards_the_offset() {
     assert!(reply.starts_with("226 "), "{reply}");
     assert_eq!(content, b"0123456789");
 }
+
+/// An append uses the current length, and a unique upload has no prefix to resume.
+/// Reject a nonzero marker before requesting bytes and close the unused data socket.
+#[tokio::test]
+async fn append_and_unique_upload_reject_restarts() {
+    let server = TestServer::start().await;
+    let file = server.root.0.join("file");
+    std::fs::write(&file, "original").unwrap();
+    let mut client = Client::login(&server).await;
+
+    for command in ["STOU", "APPE file"] {
+        let mut data = client.passive().await;
+        client.rest(4).await;
+        let reply = client.send(command).await;
+        assert!(reply.starts_with("503 "), "{command}: {reply}");
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), data.read(&mut [0])).await;
+        // Closing a listener before accept may reset the socket instead of sending EOF.
+        match closed.expect("unused data connection stayed open") {
+            Ok(0) => {}
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {}
+            other => panic!("expected a closed data socket, got {other:?}"),
+        }
+        let (reply, content) = client.retrieve("file").await;
+        assert!(reply.starts_with("226 "), "{reply}");
+        assert_eq!(content, b"original");
+    }
+
+    // A listener without a connected client must also be discarded.
+    assert!(client.send("EPSV").await.starts_with("229 "));
+    client.rest(4).await;
+    assert!(client.send("STOU").await.starts_with("503 "));
+    assert!(client.send("STOR file").await.starts_with("425 "));
+    assert_eq!(std::fs::read_dir(&server.root.0).unwrap().count(), 1);
+}
+
+/// REST 0 cancels a pending restart. STOU must store the bytes under the name in its reply.
+#[tokio::test]
+async fn unique_upload_after_reset_starts_at_zero() {
+    let server = TestServer::start().await;
+    let mut client = Client::login(&server).await;
+    let mut data = client.passive().await;
+    client.rest(4).await;
+    client.rest(0).await;
+    let reply = client.send("STOU").await;
+    let name = reply.strip_prefix("150 ").unwrap().trim_end();
+    data.write_all(b"unique").await.unwrap();
+    drop(data);
+    assert!(client.reply().await.starts_with("226 "));
+    assert_eq!(std::fs::read(server.root.0.join(name)).unwrap(), b"unique");
+}

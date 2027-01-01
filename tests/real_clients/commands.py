@@ -29,10 +29,26 @@ for secure in (False, True):
             ftp.cwd(name)
             assert ftp.pwd() == expected
             ftp.cwd('..')
+            # ftplib only sends CDUP for a bare '..', so check that CWD resolves it as well.
+            ftp.cwd('./' + name + '/..')
+            assert ftp.pwd() == '/directory', ftp.pwd()
             ftp.rmd(name)
         ftp.storbinary('STOR original', io.BytesIO(b'hello'))
         # Appending must preserve the prefix; REST must return only the suffix.
         ftp.storbinary('APPE original', io.BytesIO(b' world'))
+        # A resumed append could duplicate bytes, and a unique upload has no
+        # previous contents to resume. Neither request should write anything.
+        for command in ('APPE original', 'STOU'):
+            try:
+                ftp.storbinary(command, io.BytesIO(b'suffix'), rest=4)
+            except ftplib.error_perm as error:
+                assert str(error).startswith('503 '), error
+            else:
+                raise AssertionError(f'{command} accepted a restart')
+            data = bytearray()
+            ftp.retrbinary('RETR original', data.extend)
+            assert data == b'hello world', data
+        assert ftp.nlst() == ['original']
         assert ftp.size('original') == 11
         assert ftp.sendcmd('MDTM original').startswith('213 ')
         assert 'original' in ftp.nlst()
@@ -40,6 +56,8 @@ for secure in (False, True):
         mlst = ftp.sendcmd('MLST /directory/original').splitlines()
         assert len(mlst) == 3 and mlst[0].startswith('250-') and mlst[2].startswith('250 '), mlst
         assert mlst[1].startswith(' type=file;size=11;') and mlst[1].endswith(' /directory/original'), mlst
+        # A relative path starts at the working directory, not at the root.
+        assert ftp.sendcmd('MLST original').splitlines()[1].startswith(' type=file;size=11;')
         try:
             ftp.sendcmd('MLST /directory/missing')
         except ftplib.error_perm as error:
@@ -49,6 +67,15 @@ for secure in (False, True):
         listing = []
         ftp.retrlines('LIST', listing.append)
         assert any('original' in line for line in listing)
+        # An abandoned rename must not move the old source when the client retries.
+        assert ftp.sendcmd('RNFR original').startswith('350 ')
+        ftp.voidcmd('NOOP')
+        try:
+            ftp.sendcmd('RNTO unexpected')
+        except ftplib.error_perm as error:
+            assert str(error).startswith('503 '), error
+        else:
+            raise AssertionError('RNTO reused an abandoned rename')
         ftp.rename('original', 'renamed')
         data = bytearray()
         ftp.retrbinary('RETR renamed', data.extend, rest=6)
