@@ -36,6 +36,19 @@ for secure in (False, True):
         ftp.storbinary('STOR original', io.BytesIO(b'hello'))
         # Appending must preserve the prefix; REST must return only the suffix.
         ftp.storbinary('APPE original', io.BytesIO(b' world'))
+        # A resumed append could duplicate bytes, and a unique upload has no
+        # previous contents to resume. Neither request should write anything.
+        for command in ('APPE original', 'STOU'):
+            try:
+                ftp.storbinary(command, io.BytesIO(b'suffix'), rest=4)
+            except ftplib.error_perm as error:
+                assert str(error).startswith('503 '), error
+            else:
+                raise AssertionError(f'{command} accepted a restart')
+            data = bytearray()
+            ftp.retrbinary('RETR original', data.extend)
+            assert data == b'hello world', data
+        assert ftp.nlst() == ['original']
         assert ftp.size('original') == 11
         assert ftp.sendcmd('MDTM original').startswith('213 ')
         assert 'original' in ftp.nlst()
