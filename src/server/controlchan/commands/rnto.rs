@@ -1,4 +1,4 @@
-//! The RFC 959 Rename To (`RNTO`) command
+//! The [RFC 959 Rename To (`RNTO`) command](https://www.rfc-editor.org/rfc/rfc959#section-4.1.3).
 
 use crate::server::ControlChanMsg;
 use crate::server::controlchan::{
@@ -34,20 +34,16 @@ where
         let CommandContext {
             logger, session, tx_follow_up, ..
         } = args;
-        let mut session = session.lock().await;
-        let storage = Arc::clone(&session.storage);
-
-        let (from, to) = match session.rename_from.take() {
-            Some(from) => {
-                let to = session.cwd.join(self.path.clone());
-                (from, to)
-            }
-            None => return Ok(Reply::new(ReplyCode::TransientFileError, "Please tell me what file you want to rename first")),
+        let (user, storage, from, to) = {
+            let mut session = session.lock().await;
+            let Some(from) = session.rename_from.take() else {
+                return Ok(Reply::new(ReplyCode::BadCommandSequence, "RNTO must follow RNFR"));
+            };
+            (session.user.clone(), Arc::clone(&session.storage), from, session.cwd.join(&self.path))
         };
-        let user = (*session.user).as_ref().unwrap();
         let old_path = from.to_string_lossy().to_string();
         let new_path = to.to_string_lossy().to_string();
-        match storage.rename(user, &from, &to).await {
+        match storage.rename((*user).as_ref().unwrap(), &from, &to).await {
             Ok(_) => {
                 slog::info!(logger, "RNTO: Successfully renamed {:?} to {:?}", from, to);
                 follow_up(&tx_follow_up, ControlChanMsg::RenameSuccess { old_path, new_path })?;

@@ -263,6 +263,7 @@ where
         // (https://www.rfc-editor.org/rfc/rfc959#section-5.4), and would be refused as not logged in.
         // Checking in the loop itself would keep it from handling the idle timeout and a shutdown.
         let mut checking_password = false;
+        let mut previous_was_rnfr = false;
         loop {
             let incoming = if let Ok(msg) = follow_up_rx.try_recv() {
                 // The last command isn't finished. This goes first: a client may have sent its next command
@@ -275,7 +276,16 @@ where
                 tokio::select! {
                     cmd = command_source.next(), if !checking_password => {
                         match cmd {
-                            Some(cmd_result) => incoming = Some(cmd_result.flatten().map(Event::Command)),
+                            Some(cmd_result) => {
+                                // Only the next client command can complete a rename (RFC 959 §4.1.3).
+                                // Count rejected and malformed commands too, but not internal replies.
+                                let command = cmd_result.flatten();
+                                if previous_was_rnfr && !matches!(command, Ok(Command::Rnto { .. })) {
+                                    shared_session.lock().await.rename_from = None;
+                                }
+                                previous_was_rnfr = matches!(command, Ok(Command::Rnfr { .. }));
+                                incoming = Some(command.map(Event::Command));
+                            }
                             None => {
                                 slog::info!(logger, "Control connection was closed.");
                                 incoming = Some(Ok(Event::InternalMsg(ControlChanMsg::ExitControlLoop)))

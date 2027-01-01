@@ -176,3 +176,24 @@ async fn pipelined_commands_run_and_reply_in_order() {
         }
     }
 }
+
+/// A stale source would rename the wrong file after a client changes its mind.
+#[tokio::test]
+async fn only_the_next_command_can_complete_a_rename() {
+    let server = start().await;
+    let mut client = Client::log_in(&server).await;
+    client.expect("CWD sub", "250 ").await;
+    for (intervening, reply) in [("RNFR missing", "550 "), ("NOOP", "200 "), ("RNTO", "501 ")] {
+        client.send(&format!("RNFR file\r\n{intervening}\r\nRNTO unexpected")).await;
+        client.expect_reply("350 ").await;
+        client.expect_reply(reply).await;
+        client.expect_reply("503 ").await;
+        assert_eq!(std::fs::read(server.root.0.join("sub/file")).unwrap(), b"in sub");
+        assert!(!server.root.0.join("sub/unexpected").exists());
+    }
+
+    client.send("RNFR file\r\nRNTO moved").await;
+    client.expect_reply("350 ").await;
+    client.expect_reply("250 ").await;
+    assert_eq!(std::fs::read(server.root.0.join("sub/moved")).unwrap(), b"in sub");
+}

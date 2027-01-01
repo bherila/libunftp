@@ -1,4 +1,4 @@
-//! The RFC 959 Rename From (`RNFR`) command
+//! The [RFC 959 Rename From (`RNFR`) command](https://www.rfc-editor.org/rfc/rfc959#section-4.1.3).
 
 use crate::{
     auth::UserDetail,
@@ -35,15 +35,16 @@ where
 {
     #[tracing_attributes::instrument]
     async fn handle(&self, args: CommandContext<Storage, User>) -> Result<Reply, ControlChanError> {
-        // The session stays locked, and this command ends before the next one starts. RNTO may have been
-        // sent along with it, and needs the path that is stored here.
-        let mut session = args.session.lock().await;
-        let storage = Arc::clone(&session.storage);
-        let path = session.cwd.join(self.path.clone());
+        // The control loop waits for this handler before dispatching RNTO. Other tasks
+        // can still use the session while storage looks up the entry.
+        let (user, storage, path) = {
+            let session = args.session.lock().await;
+            (session.user.clone(), Arc::clone(&session.storage), session.cwd.join(&self.path))
+        };
 
-        match storage.symlink_metadata((*session.user).as_ref().unwrap(), &path).await {
+        match storage.symlink_metadata((*user).as_ref().unwrap(), &path).await {
             Ok(_) => {
-                session.rename_from = Some(path);
+                args.session.lock().await.rename_from = Some(path);
                 Ok(Reply::new(ReplyCode::FileActionPending, "Tell me, what would you like the new name to be?"))
             }
             Err(err) => {

@@ -54,6 +54,15 @@ for secure in (False, True):
         listing = []
         ftp.retrlines('LIST', listing.append)
         assert any('original' in line for line in listing)
+        # An abandoned rename must not move the old source when the client retries.
+        assert ftp.sendcmd('RNFR original').startswith('350 ')
+        ftp.voidcmd('NOOP')
+        try:
+            ftp.sendcmd('RNTO unexpected')
+        except ftplib.error_perm as error:
+            assert str(error).startswith('503 '), error
+        else:
+            raise AssertionError('RNTO reused an abandoned rename')
         ftp.rename('original', 'renamed')
         data = bytearray()
         ftp.retrbinary('RETR renamed', data.extend, rest=6)
